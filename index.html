@@ -52,6 +52,7 @@
   .charts { display: grid; grid-template-columns: 1.6fr 1fr; gap: 12px; margin-bottom: 14px; }
   .chart-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
   .chart-card h3 { font-family: var(--font-display); font-size: 13.5px; margin-bottom: 10px; color: var(--text); font-weight: 600; letter-spacing: 0.01em; }
+  .chart-note { color: var(--muted); font-size: 12px; margin-top: 8px; }
   .bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 12px; }
   .bar-row .bar-label { width: 130px; text-align: right; color: var(--muted); flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bar-row .bar-track { flex: 1; background: var(--bg); border-radius: 4px; height: 16px; }
@@ -171,7 +172,7 @@
   <div class="stats" id="stats"></div>
 
   <div class="charts">
-    <div class="chart-card"><h3 data-i18n="chartModel">数据库模型分布（Top 10）</h3><div id="chart-model"></div></div>
+    <div class="chart-card"><h3 data-i18n="chartModel">数据库模型分布（Top 10）</h3><div id="chart-model"></div><p class="chart-note" data-i18n="modelCountNote">多模型数据库可计入多个模型，总数按数据库去重。</p></div>
     <div class="chart-card"><h3 data-i18n="chartLicense">许可证分布</h3><div class="donut-wrap"><svg id="donut" width="120" height="120" viewBox="0 0 42 42"></svg><div class="donut-legend" id="donut-legend"></div></div></div>
   </div>
 
@@ -211,6 +212,9 @@ const I18N = {
     chartModel: '数据库模型分布（Top 10，点击条形可筛选）',
     chartLicense: '许可证分布（点击图例可筛选）',
     fModel: '数据库模型', fLicense: '许可证', fDecade: '发布年代', fRank: '排名区间',
+    singleOnly: '仅单模型',
+    singleOnlyHint: '仅显示数据中列有一种模型的数据库；默认包含复合模型',
+    modelCountNote: '多模型数据库可计入多个模型，总数按数据库去重。',
     selAll: v => `${v}：全部`,
     clear: '清除筛选',
     colRank: '排名', colName: '名称', colDesc: '简介', colModel: '数据库模型', colDeveloper: '开发方', colRelease: '首次/当前版本', colLicense: '许可证',
@@ -230,6 +234,9 @@ const I18N = {
     chartModel: 'Database Models (Top 10, click bar to filter)',
     chartLicense: 'License Distribution (click legend to filter)',
     fModel: 'Model', fLicense: 'License', fDecade: 'Decade', fRank: 'Rank',
+    singleOnly: 'Single-model only',
+    singleOnlyHint: 'Show databases with only one listed model; multi-model databases are included by default',
+    modelCountNote: 'Multi-model databases count toward each model; database totals count each database once.',
     selAll: v => `${v}: All`,
     clear: 'Clear filters',
     colRank: 'Rank', colName: 'Name', colDesc: 'Description', colModel: 'Database Model', colDeveloper: 'Developer', colRelease: 'Initial / Current', colLicense: 'License',
@@ -268,11 +275,10 @@ const decadeOf = r => {
   const m = (r.initial_release || '').match(/(19|20)\d{2}/);
   return m ? Math.floor(+m[0] / 10) * 10 + 's' : '';
 };
-const primaryModel = r => (r.database_model || '').split(',')[0].trim();
-
 RECORDS.forEach((r, i) => {
   r._i = i;
-  r._primary = primaryModel(r);
+  r._models = [...new Set((r.database_model || '').split(',').map(m => m.trim()).filter(Boolean))];
+  r._primary = r._models[0] || '';
   r._lic = licClass(r.license);
   r._decade = decadeOf(r);
   r._search = [r.dbms, r.description, r.description_cn, r.developer, r.developer_cn, r.database_model, r.database_model_cn]
@@ -283,17 +289,17 @@ let MODEL_LABEL = {};
 function rebuildModelLabels() {
   MODEL_LABEL = {};
   RECORDS.forEach(r => {
-    if (!r._primary) return;
-    MODEL_LABEL[r._primary] = lang === 'zh'
-      ? (r.database_model_cn.split('，')[0] || r._primary)
-      : r._primary;
+    const cnModels = (r.database_model_cn || '').split('，').map(m => m.trim());
+    r._models.forEach((m, i) => {
+      MODEL_LABEL[m] = lang === 'zh' ? (cnModels[i] || m) : m;
+    });
   });
 }
 const modelLabel = v => MODEL_LABEL[v] || v;
 
 /* ---------------- 状态 ---------------- */
 const state = {
-  q: '', model: '', lic: '', decade: '', rankRange: 'all',
+  q: '', model: '', singleOnly: false, lic: '', decade: '', rankRange: 'all',
   sortKey: 'rank', sortAsc: true, page: 1, perPage: 25,
 };
 
@@ -311,8 +317,8 @@ function buildFilterBar() {
   const row = $('#filter-row'); row.innerHTML = '';
   const groups = [
     { key: 'model', title: t('fModel'),
-      items: [...new Set(RECORDS.map(r => r._primary))].filter(Boolean)
-        .map(v => ({ v, label: modelLabel(v), cnt: RECORDS.filter(r => r._primary === v).length }))
+      items: [...new Set(RECORDS.flatMap(r => r._models))]
+        .map(v => ({ v, label: modelLabel(v), cnt: RECORDS.filter(r => r._models.includes(v) && (!state.singleOnly || r._models.length === 1)).length }))
         .sort((a, b) => b.cnt - a.cnt) },
     { key: 'lic', title: t('fLicense'),
       items: ['oss', 'com', 'both', 'other', 'na']
@@ -348,6 +354,19 @@ function buildFilterBar() {
     };
     wrap.append(sel);
     row.append(wrap);
+    if (g.key === 'model') {
+      const toggle = el('button', 'btn' + (state.singleOnly ? ' active' : ''), esc(t('singleOnly')));
+      toggle.id = 'btn-single-model';
+      toggle.type = 'button';
+      toggle.title = t('singleOnlyHint');
+      toggle.setAttribute('aria-pressed', String(state.singleOnly));
+      toggle.onclick = () => {
+        state.singleOnly = !state.singleOnly;
+        state.page = 1;
+        buildFilterBar(); render();
+      };
+      row.append(toggle);
+    }
   });
 }
 
@@ -355,6 +374,7 @@ function renderChips() {
   const box = $('#chips'); box.innerHTML = '';
   const active = [];
   if (state.model) active.push({ key: 'model', label: `${t('fModel')}: ${modelLabel(state.model)}` });
+  if (state.singleOnly) active.push({ key: 'singleOnly', label: t('singleOnly') });
   if (state.lic) active.push({ key: 'lic', label: `${t('fLicense')}: ${licLabel(state.lic)}` });
   if (state.decade !== '') active.push({ key: 'decade', label: `${t('fDecade')}: ${state.decade || t('unkDecade')}` });
   if (state.rankRange !== 'all') {
@@ -364,7 +384,9 @@ function renderChips() {
   active.forEach(f => {
     const chip = el('span', 'chip', `${esc(f.label)}<span class="x">${ic('close')}</span>`);
     chip.querySelector('.x').onclick = () => {
-      if (f.key === 'rankRange') state.rankRange = 'all'; else state[f.key] = '';
+      if (f.key === 'rankRange') state.rankRange = 'all';
+      else if (f.key === 'singleOnly') state.singleOnly = false;
+      else state[f.key] = '';
       state.page = 1;
       buildFilterBar(); render();
     };
@@ -373,7 +395,7 @@ function renderChips() {
   if (active.length) {
     const clr = el('span', 'chip clear-all', esc(t('clear')));
     clr.onclick = () => {
-      state.model = state.lic = state.decade = ''; state.rankRange = 'all'; state.page = 1;
+      state.model = state.lic = state.decade = ''; state.singleOnly = false; state.rankRange = 'all'; state.page = 1;
       buildFilterBar(); render();
     };
     box.append(clr);
@@ -385,7 +407,8 @@ function getFiltered() {
   let arr = RECORDS;
   const q = state.q.trim().toLowerCase();
   if (q) arr = arr.filter(r => r._search.includes(q));
-  if (state.model) arr = arr.filter(r => r._primary === state.model);
+  if (state.model) arr = arr.filter(r => r._models.includes(state.model));
+  if (state.singleOnly) arr = arr.filter(r => r._models.length === 1);
   if (state.lic) arr = arr.filter(r => r._lic === state.lic);
   if (state.decade !== '') arr = arr.filter(r => r._decade === state.decade);
   if (state.rankRange !== 'all') {
@@ -425,7 +448,7 @@ function render() {
 
 function renderCharts(arr) {
   const cnt = {};
-  arr.forEach(r => { if (r._primary) cnt[r._primary] = (cnt[r._primary] || 0) + 1; });
+  arr.forEach(r => r._models.forEach(m => { cnt[m] = (cnt[m] || 0) + 1; }));
   const top = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 10);
   const max = top.length ? top[0][1] : 1;
   const cm = $('#chart-model'); cm.innerHTML = '';
@@ -498,8 +521,8 @@ function renderTable(arr) {
 
   page.forEach(r => {
     const tr = el('tr');
-    const models = F(r, 'database_model').split(/[，,]/).map(s => s.trim()).filter(Boolean)
-      .map(m => `<span class="tag">${esc(m)}</span>`).join('');
+    const models = r._models
+      .map(m => `<span class="tag" data-model="${esc(m)}">${esc(modelLabel(m))}</span>`).join('');
     const rel = [r.initial_release, r.current_release].filter(Boolean).join(' / ') || '<span class="muted">-</span>';
     const desc = F(r, 'description');
     const nameHtml = r.website
@@ -518,7 +541,7 @@ function renderTable(arr) {
       <td class="muted">${rel}</td>
       <td>${licHtml}</td>`;
     tr.querySelectorAll('.tag').forEach(tag => {
-      tag.onclick = () => { state.model = r._primary; state.page = 1; buildFilterBar(); render(); };
+      tag.onclick = () => { state.model = tag.dataset.model; state.page = 1; buildFilterBar(); render(); };
     });
     tb.append(tr);
   });
